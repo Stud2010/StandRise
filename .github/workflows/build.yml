@@ -11,55 +11,66 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract and Build
+      - name: Build SRESP.dylib
         run: |
           python3 - <<'PY'
-          import os, glob, zipfile, shutil, sys
+          import os, shutil, re, sys
 
           os.makedirs('src', exist_ok=True)
           os.makedirs('out', exist_ok=True)
 
-          # 1. Распаковываем все zip в корне во временную папку
-          for z in glob.glob('*.zip'):
-              try:
-                  with zipfile.ZipFile(z) as f:
-                      f.extractall('_unzipped')
-                  print('Unzipped:', z)
-              except Exception as e:
-                  print('Zip skip:', z, e)
-
-          # 2. Рекурсивно ищем все .mm и .h по всему проекту
-          found = 0
+          found = []
           for root, dirs, files in os.walk('.'):
-              # пропускаем системные и уже созданные папки
-              dirs[:] = [d for d in dirs if d not in ('.git', 'src', '_unzipped')]
+              dirs[:] = [d for d in dirs if d not in ('.git', 'src', 'out')]
               for f in files:
                   if f.endswith('.mm') or f.endswith('.h'):
-                      src_path = os.path.join(root, f)
-                      dst_path = os.path.join('src', f)
-                      shutil.copy2(src_path, dst_path)
-                      print(f'Copied: {src_path} -> {dst_path}')
-                      found += 1
+                      shutil.copy2(os.path.join(root, f), os.path.join('src', f))
+                      found.append(f)
 
-          print(f'Total files copied: {found}')
+          print('Найдено:', sorted(set(found)))
 
-          # 3. Проверяем, что все нужные файлы на месте
           need = ['main.mm','game.mm','il2cpp_api.mm','esp.mm','stealth.mm','skins.mm','skinmenu.mm']
           missing = [f for f in need if not os.path.exists(os.path.join('src', f))]
           if missing:
-              print('=== ФАЙЛЫ В src/ ===')
-              print(sorted(os.listdir('src')))
-              raise SystemExit(f"ERROR: не хватает файлов: {missing}. Проверь, что архив SRESP_v1.2_source.zip содержит все исходники.")
+              raise SystemExit(f"ERROR: не хватает файлов: {missing}")
+
+          # 1. Чиним domain_get_assemblies (* -> **)
+          for p in ['src/il2cpp_api.h', 'src/il2cpp_api.mm']:
+              if os.path.exists(p):
+                  t = open(p, errors='ignore').read()
+                  t = re.sub(
+                      r'const\s+Il2CppAssembly\s*\*\s*\(\s*\*\s*domain_get_assemblies\s*\)',
+                      'const Il2CppAssembly**(*domain_get_assemblies)',
+                      t
+                  )
+                  open(p, 'w').write(t)
+
+          # 2. Чиним stealth.mm (PAGE_SIZE и const_cast)
+          sp = 'src/stealth.mm'
+          if os.path.exists(sp):
+              t = open(sp, errors='ignore').read()
+              if 'PAGE_SIZE' not in t:
+                  t = '#ifndef PAGE_SIZE\n#define PAGE_SIZE 16384\n#endif\n' + t
+              t = t.replace('(void**)m', '(void**)const_cast<MethodInfo*>(m)')
+              open(sp, 'w').write(t)
+
+          # 3. Пересчёт количества скинов/оружия
+          dp = 'src/skins_data.h'
+          if os.path.exists(dp):
+              t = open(dp, errors='ignore').read()
+              t = re.sub(r'static const int kSkinCount\s*=\s*\d+;',
+                         'static const int kSkinCount = (int)(sizeof(kSkins)/sizeof(kSkins[0]));', t)
+              t = re.sub(r'static const int kWeaponCount\s*=\s*\d+;',
+                         'static const int kWeaponCount = (int)(sizeof(kWeapons)/sizeof(kWeapons[0]));', t)
+              open(dp, 'w').write(t)
           PY
 
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          echo "SDK: $SDK"
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -miphoneos-version-min=13.0 \
             -isysroot "$SDK" \
             -fobjc-arc -fblocks -std=c++17 -O2 \
-            -fno-exceptions \
             -Wno-deprecated-declarations \
             -Wno-nullability-completeness \
             -Wno-unused-function -Wno-error \
@@ -73,7 +84,6 @@ jobs:
             -o out/SRESP.dylib
 
           test -s out/SRESP.dylib
-          file out/SRESP.dylib
           ls -lh out/SRESP.dylib
 
       - uses: actions/upload-artifact@v4
