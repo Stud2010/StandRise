@@ -11,37 +11,58 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build SRESP.dylib
+      - name: Extract and Build
         run: |
           python3 - <<'PY'
-          import os, glob, zipfile, shutil
-
-          for z in glob.glob('*.zip') + glob.glob('*/*.zip'):
-              try:
-                  with zipfile.ZipFile(z) as f:
-                      f.extractall('_unzipped')
-              except Exception:
-                  pass
+          import os, glob, zipfile, shutil, sys
 
           os.makedirs('src', exist_ok=True)
           os.makedirs('out', exist_ok=True)
 
+          # 1. Распаковываем все zip в корне во временную папку
+          for z in glob.glob('*.zip'):
+              try:
+                  with zipfile.ZipFile(z) as f:
+                      f.extractall('_unzipped')
+                  print('Unzipped:', z)
+              except Exception as e:
+                  print('Zip skip:', z, e)
+
+          # 2. Рекурсивно ищем все .mm и .h по всему проекту
+          found = 0
           for root, dirs, files in os.walk('.'):
-              dirs[:] = [d for d in dirs if d not in ('.git', 'src')]
+              # пропускаем системные и уже созданные папки
+              dirs[:] = [d for d in dirs if d not in ('.git', 'src', '_unzipped')]
               for f in files:
                   if f.endswith('.mm') or f.endswith('.h'):
-                      shutil.copy2(os.path.join(root, f), os.path.join('src', f))
+                      src_path = os.path.join(root, f)
+                      dst_path = os.path.join('src', f)
+                      shutil.copy2(src_path, dst_path)
+                      print(f'Copied: {src_path} -> {dst_path}')
+                      found += 1
+
+          print(f'Total files copied: {found}')
+
+          # 3. Проверяем, что все нужные файлы на месте
+          need = ['main.mm','game.mm','il2cpp_api.mm','esp.mm','stealth.mm','skins.mm','skinmenu.mm']
+          missing = [f for f in need if not os.path.exists(os.path.join('src', f))]
+          if missing:
+              print('=== ФАЙЛЫ В src/ ===')
+              print(sorted(os.listdir('src')))
+              raise SystemExit(f"ERROR: не хватает файлов: {missing}. Проверь, что архив SRESP_v1.2_source.zip содержит все исходники.")
           PY
 
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK: $SDK"
           xcrun --sdk iphoneos clang++ \
             -arch arm64 \
             -miphoneos-version-min=13.0 \
             -isysroot "$SDK" \
             -fobjc-arc -fblocks -std=c++17 -O2 \
+            -fno-exceptions \
             -Wno-deprecated-declarations \
             -Wno-nullability-completeness \
-            -Wno-unused-function \
+            -Wno-unused-function -Wno-error \
             -dynamiclib -undefined dynamic_lookup \
             -install_name "@executable_path/SRESP.dylib" \
             -framework UIKit -framework Foundation -framework QuartzCore \
@@ -52,9 +73,11 @@ jobs:
             -o out/SRESP.dylib
 
           test -s out/SRESP.dylib
+          file out/SRESP.dylib
           ls -lh out/SRESP.dylib
 
       - uses: actions/upload-artifact@v4
         with:
           name: SRESP-dylib
           path: out/SRESP.dylib
+          if-no-files-found: error
