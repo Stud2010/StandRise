@@ -3,7 +3,7 @@ name: build-dylib
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [ main, master ]
 
 jobs:
   build:
@@ -14,15 +14,14 @@ jobs:
       - name: Build SRESP.dylib
         run: |
           python3 - <<'PY'
-          import os, glob, zipfile, shutil, re, sys
+          import os, glob, zipfile, shutil
 
           for z in glob.glob('*.zip') + glob.glob('*/*.zip'):
               try:
                   with zipfile.ZipFile(z) as f:
                       f.extractall('_unzipped')
-                  print('Unzipped:', z)
-              except Exception as e:
-                  print('Zip skip:', z, e)
+              except Exception:
+                  pass
 
           os.makedirs('src', exist_ok=True)
           os.makedirs('out', exist_ok=True)
@@ -32,45 +31,6 @@ jobs:
               for f in files:
                   if f.endswith('.mm') or f.endswith('.h'):
                       shutil.copy2(os.path.join(root, f), os.path.join('src', f))
-
-          need = ['main.mm','game.mm','il2cpp_api.mm','esp.mm','stealth.mm','skins.mm','skinmenu.mm']
-          missing = [f for f in need if not os.path.exists(os.path.join('src', f))]
-          if missing:
-              raise SystemExit(f"ERROR: missing files: {missing}")
-
-          for p in ['src/il2cpp_api.h', 'src/il2cpp_api.mm']:
-              if os.path.exists(p):
-                  t = open(p, errors='ignore').read()
-                  t = re.sub(
-                      r'const\s+Il2CppAssembly\s*\*\s*\(\s*\*\s*domain_get_assemblies\s*\)',
-                      'const Il2CppAssembly** (*domain_get_assemblies)',
-                      t
-                  )
-                  open(p, 'w').write(t)
-
-          hp = 'src/il2cpp_api.h'
-          if os.path.exists(hp):
-              t = open(hp, errors='ignore').read()
-              if 'ReadPtr' not in t:
-                  t += '\nnamespace il2 {\ninline void* ReadPtr(void* o, size_t off){ return *(void**)((char*)o+off); }\n}\n'
-                  open(hp, 'w').write(t)
-
-          sp = 'src/stealth.mm'
-          if os.path.exists(sp):
-              t = open(sp, errors='ignore').read()
-              if 'PAGE_SIZE' not in t:
-                  t = '#ifndef PAGE_SIZE\n#define PAGE_SIZE 16384\n#endif\n' + t
-              t = t.replace('(void**)m', '(void**)const_cast<MethodInfo*>(m)')
-              open(sp, 'w').write(t)
-
-          dp = 'src/skins_data.h'
-          if os.path.exists(dp):
-              t = open(dp, errors='ignore').read()
-              t = re.sub(r'static const int kSkinCount\s*=\s*\d+;',
-                         'static const int kSkinCount = (int)(sizeof(kSkins)/sizeof(kSkins[0]));', t)
-              t = re.sub(r'static const int kWeaponCount\s*=\s*\d+;',
-                         'static const int kWeaponCount = (int)(sizeof(kWeapons)/sizeof(kWeapons[0]));', t)
-              open(dp, 'w').write(t)
           PY
 
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
